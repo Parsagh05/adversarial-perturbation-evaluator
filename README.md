@@ -658,6 +658,25 @@ than unified:
   categories, so the adapter seeds a fresh draw per category over the sorted
   training images.
 
+### IQE-CLIP and MadCLIP: abnormal shots from the test split
+
+IQE-CLIP (`iqeclip`, `iqeclip_fewshot`) and MadCLIP (`madclip_fewshot`) are medical
+repositories with no MVTec AD / VisA support and no usable weights;
+`train_pipeline/train_iqeclip.sh` and `train_madclip.sh` train them with the official
+scripts at their defaults (240 px). Their few-shot setting trains on k **normal and k
+abnormal** images with masks, unlike every other few-shot adapter here (normal
+references only). The 4 abnormal shots per category are drawn from the test defects,
+so the adapters report them through `excluded_images()` and the engine drops them from
+the target's samples and from every condition before scoring (recorded as
+`excluded_test_ids`). The repos' min-max over the test set is fitted on the clean
+predictions (per dataset for zero-shot, per category for few-shot), the checkpoint is
+the one the official rule keeps (best test AUC + pAUC; `checkpoint="last"` for the
+last epoch), and the `_518` variants run the same checkpoints at 518 px. Two upstream
+issues are handled without changing the model: IQE-CLIP's `IQE_CLIP` passes
+`Linear1(..., in_channel=1)`, which the published `Linear1` does not accept, and its
+`iqm.py` needs `transformers<4.56`. `tests/test_iqe_madclip.py` compares all six
+adapters with the official test functions on the same model and images.
+
 ### Which shot counts each few-shot model can run
 
 Ten of the fourteen few-shot adapters cover the usual 1/2/4 sweep. Four do not:

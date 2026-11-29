@@ -25,6 +25,16 @@ class ModelAdapter(ABC):
 
         return {"adapter": self.name}
 
+    def excluded_images(self) -> tuple[str, ...]:
+        """Test images the model was trained on, as paths relative to the dataset root.
+
+        A model whose few-shot setting trains on labelled defects taken from the test
+        split (IQE-CLIP, MadCLIP) must not be scored on them; the engine drops them
+        from the target's samples and from every condition before scoring.
+        """
+
+        return ()
+
     @abstractmethod
     def predict(
         self, images: torch.Tensor, categories: Sequence[str]

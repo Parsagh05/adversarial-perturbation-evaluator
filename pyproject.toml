@@ -483,6 +483,32 @@ pilot = [
   "torchvision>=0.15",
   "transformers>=4.30",
 ]
+iqeclip = [
+  # IQE-CLIP (zero- and few-shot; medical repo, weights trained by
+  # train_pipeline/train_iqeclip.sh). CLIP/iqm.py imports transformers;
+  # CLIP/tokenizer.py ftfy, regex and pkg_resources (gone in setuptools 81);
+  # utils.py kornia. iqm.py imports apply_chunking_to_forward from
+  # transformers.modeling_utils, which 4.56 removed (its config names 4.44.2).
+  "ftfy>=6.0",
+  "kornia>=0.6",
+  "regex>=2023.0",
+  "scipy>=1.10",
+  "setuptools<81",
+  "torchvision>=0.15",
+  "transformers>=4.30,<4.56",
+]
+madclip = [
+  # MadCLIP (few-shot; medical repo, weights trained by train_pipeline/train_madclip.sh).
+  # Prompt/promptChooser.py imports utils.py, which imports kornia and sklearn;
+  # CLIP/tokenizer.py ftfy, regex and pkg_resources.
+  "ftfy>=6.0",
+  "kornia>=0.6",
+  "regex>=2023.0",
+  "scikit-learn>=1.2",
+  "scipy>=1.10",
+  "setuptools<81",
+  "torchvision>=0.15",
+]
 
 [project.scripts]
 fpeval = "fpeval.cli:main"

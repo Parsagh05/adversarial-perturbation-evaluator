@@ -33,5 +33,7 @@ from . import multiads as _multiads  # noqa: F401
 from . import musc as _musc  # noqa: F401
 from . import rareclip as _rareclip  # noqa: F401
 from . import pilot as _pilot  # noqa: F401
+from . import iqeclip as _iqeclip  # noqa: F401
+from . import madclip as _madclip  # noqa: F401
 
 __all__ = ["ModelAdapter", "adapter_names", "create_adapter", "regime", "register_adapter"]

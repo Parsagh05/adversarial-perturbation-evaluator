@@ -1234,6 +1234,48 @@ def evaluate(config: EvaluationConfig) -> Path:
         raise
 
 
+def _excluded_ids(adapter: Any, discovered: list[Sample]) -> set[str]:
+    """Protocol IDs of the test images the adapter was trained on (``excluded_images``)."""
+    relative = tuple(getattr(adapter, "excluded_images", lambda: ())())
+    if not relative:
+        return set()
+    found = {
+        path: [s.protocol_id for s in discovered if s.image_path.as_posix().endswith("/" + path)]
+        for path in relative
+    }
+    unmatched = [path for path, ids in found.items() if len(ids) != 1]
+    if unmatched:
+        raise ValueError(f"Excluded images not found exactly once in the dataset: {unmatched[:5]}")
+    return {ids[0] for ids in found.values()}
+
+
+def _without(
+    excluded: set[str],
+    fixed_samples: list[Sample],
+    calibration_samples: list[Sample],
+    attacks: list[Attack],
+) -> tuple[list[Sample], list[Sample], list[Attack]]:
+    """The target's samples and conditions with the excluded images removed everywhere."""
+
+    def keep(ids: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(sample_id for sample_id in ids if sample_id not in excluded)
+
+    return (
+        [sample for sample in fixed_samples if sample.protocol_id not in excluded],
+        [sample for sample in calibration_samples if sample.protocol_id not in excluded],
+        [
+            replace(
+                attack,
+                evaluation_ids=keep(attack.evaluation_ids),
+                attacked_ids=keep(attack.attacked_ids),
+                train_ids=keep(attack.train_ids),
+                train_attacked_ids=keep(attack.train_attacked_ids),
+            )
+            for attack in attacks
+        ],
+    )
+
+
 def _run_conditions(
     config: EvaluationConfig,
     output: Path,
@@ -1312,6 +1354,12 @@ def _run_conditions(
         try:
             model_settings = adapter.runtime_metadata()
             model_settings["shared_gaussian_sigma"] = config.gaussian_sigma
+            excluded = _excluded_ids(adapter, discovered)
+            if excluded:
+                fixed_samples, calibration_samples, target_attacks = _without(
+                    excluded, fixed_samples, calibration_samples, target_attacks
+                )
+                model_settings["excluded_test_ids"] = sorted(excluded)
             resolved_model_settings[target] = model_settings
             record.resolved(resolved_model_settings)
             transductive = getattr(adapter, "transductive", False)
