@@ -540,6 +540,31 @@ class _SampleBudget:
         return {scope: len(kept) for scope, kept in sorted(self._kept.items())}
 
 
+def _postprocess_clean(
+    adapter: Any,
+    cohort: list[Sample],
+    raw_clean: dict[str, Prediction],
+    reference_samples: list[Sample] | None,
+) -> tuple[dict[str, Prediction], list[Sample]]:
+    """The cohort's clean predictions, normalized against ``reference_samples``.
+
+    Returns them with the reference used, which the attacked predictions of the
+    same cohort must share. Without a reference, or when the reference is the
+    cohort, this is the cohort's own normalization.
+    """
+    if reference_samples is None or [s.protocol_id for s in reference_samples] == [
+        s.protocol_id for s in cohort
+    ]:
+        return _postprocess_predictions(adapter, cohort, raw_clean), cohort
+    return (
+        _postprocess_predictions(
+            adapter, cohort, raw_clean,
+            reference_samples=reference_samples, reference_predictions=raw_clean,
+        ),
+        reference_samples,
+    )
+
+
 def _evaluate_condition(
     attack: Attack,
     samples_by_id: dict[str, Sample],
@@ -550,10 +575,19 @@ def _evaluate_condition(
     clean_metrics: dict[tuple[str, ...], dict[str, dict[str, float]]] | None = None,
     partition: str = "evaluation",
     raw_out: dict[str, Prediction] | None = None,
+    reference_samples: list[Sample] | None = None,
 ) -> tuple[
     list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]],
     dict[str, np.ndarray], torch.Tensor, dict[str, int],
 ]:
+    """Score one condition.
+
+    ``reference_samples`` are the clean images whose predictions any cohort
+    normalization of the adapter is fitted on - the set the thresholds were
+    calibrated on - so the thresholds apply on the scale they were fitted in,
+    whichever cohort is scored. ``None`` fits it on the cohort itself
+    (transductive models, whose clean output is per cohort anyway).
+    """
     # "attack_train" scores the same perturbation on the images it was fitted
     # on. Only the cohort changes; every metric is computed identically, which
     # is what makes the two sets of rows comparable.
@@ -568,7 +602,9 @@ def _evaluate_condition(
     if clean_metrics is None:
         clean_metrics = {}
     clean_metric_cache = clean_metrics.setdefault(cohort_key, {})
-    clean_cache = _postprocess_predictions(adapter, cohort, raw_clean_cache)
+    clean_cache, reference_samples = _postprocess_clean(
+        adapter, cohort, raw_clean_cache, reference_samples
+    )
     attacked_set = set(attacked_ids)
     attacked_samples = [sample for sample in cohort if sample.protocol_id in attacked_set]
     delta, delta_index = attack.load(verify_checksum=config.verify_checksums)
@@ -595,7 +631,7 @@ def _evaluate_condition(
         adapter,
         cohort,
         raw_adversarial,
-        reference_samples=cohort,
+        reference_samples=reference_samples,
         reference_predictions=raw_clean_cache,
     )
     linf = {sample.protocol_id: linf.get(sample.protocol_id, 0.0) for sample in cohort}
@@ -990,6 +1026,7 @@ def _evaluate_bidirectional(
     thresholds: dict[str, dict[str, float]],
     config: EvaluationConfig,
     clean_metrics: dict[tuple[str, ...], dict[str, dict[str, float]]],
+    reference_samples: list[Sample] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """V2: normals carry the N->A delta and defects the A->N delta, scored together.
 
@@ -1001,6 +1038,7 @@ def _evaluate_bidirectional(
 
     A transductive model is the exception: each half changes how the other is
     scored, so the cohort is predicted once more with both deltas in place.
+    ``reference_samples`` as in ``_evaluate_condition``.
     """
     if n2a.evaluation_ids != a2n.evaluation_ids:
         raise ValueError(f"V2 pair has different cohorts: {n2a.condition_id}")
@@ -1016,7 +1054,9 @@ def _evaluate_bidirectional(
     clean_metric_cache = clean_metrics.setdefault(
         tuple(sample.protocol_id for sample in cohort), {}
     )
-    clean_cache = _postprocess_predictions(adapter, cohort, raw_clean_cache)
+    clean_cache, reference_samples = _postprocess_clean(
+        adapter, cohort, raw_clean_cache, reference_samples
+    )
     adversarial = _postprocess_predictions(
         adapter,
         cohort,
@@ -1026,7 +1066,7 @@ def _evaluate_bidirectional(
             )
             for sample in cohort
         },
-        reference_samples=cohort,
+        reference_samples=reference_samples,
         reference_predictions=raw_clean_cache,
     )
     base = {
@@ -1371,7 +1411,13 @@ def _run_conditions(
                 raw_clean, _ = _predict_set(adapter, fixed_samples, config)
             else:
                 raw_clean = _predict_clean(adapter, fixed_samples, config)
-            clean = _postprocess_predictions(adapter, fixed_samples, raw_clean)
+            # A cohort normalization (min/max of the clean predictions, as in the
+            # official AA-CLIP, APRIL-GAN, ... test code) is fitted on the images
+            # the thresholds are calibrated on, and every cohort scored later is
+            # normalized with that same fit: the thresholds then hold on the scale
+            # they were fitted in. Transductive models keep per-cohort clean sets.
+            reference = None if transductive else calibration_samples
+            clean, _ = _postprocess_clean(adapter, fixed_samples, raw_clean, reference)
             thresholds = _calibrate_clean(target, calibration_samples, clean, config)
             clean_metrics: dict[tuple[str, ...], dict[str, dict[str, float]]] = {}
             # A transductive model's clean output depends on the set it is
@@ -1419,6 +1465,7 @@ def _run_conditions(
                 summary, categories, images, predictions, delta, delta_index = _evaluate_condition(
                     attack, indexed, attack_clean, adapter, attack_thresholds, config,
                     clean_metrics=clean_metrics, raw_out=raw_attacked,
+                    reference_samples=reference,
                 )
                 all_summary.extend(summary)
                 all_categories.extend(categories)
@@ -1436,7 +1483,7 @@ def _run_conditions(
                             by_direction["abnormal_to_normal"],
                             {**partner[1], **raw_attacked},
                             indexed, attack_clean, adapter, attack_thresholds, config,
-                            clean_metrics,
+                            clean_metrics, reference_samples=reference,
                         )
                         v2_summary.extend(pair_summary)
                         v2_categories.extend(pair_categories)
@@ -1451,7 +1498,7 @@ def _run_conditions(
                         _evaluate_condition(
                             attack, indexed, raw_clean, adapter, thresholds,
                             config, clean_metrics=clean_metrics,
-                            partition="attack_train",
+                            partition="attack_train", reference_samples=reference,
                         )
                     )
                     all_summary.extend(train_summary)
