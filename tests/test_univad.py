@@ -3,9 +3,28 @@ import os
 from pathlib import Path
 
 import pytest
+import torch
 
 from fpeval.adapters import adapter_names
 from fpeval.adapters import univad
+
+
+def test_finish_part_features_joins_parts_setup_left_as_lists():
+    from types import SimpleNamespace
+
+    a, b = torch.ones(2, 3), torch.zeros(1, 3)
+    model = SimpleNamespace(
+        # part 0 joined by setup(); part 1 left as a list (absent from the last
+        # reference image); part 2 empty
+        normal_dino_part_patch_features=[torch.cat([a, b]), [a, b], []],
+        normal_clip_part_patch_features=[[[], [], []], [torch.cat([a, b]), [b, a], []]],
+    )
+    assert univad.finish_part_features(model) == 1
+    dino, clip = model.normal_dino_part_patch_features, model.normal_clip_part_patch_features
+    assert torch.equal(dino[0], torch.cat([a, b])) and torch.equal(dino[1], torch.cat([a, b]))
+    assert dino[2] == [] and clip[0] == [[], [], []] and clip[1][2] == []
+    assert torch.equal(clip[1][1], torch.cat([b, a]))
+    assert univad.finish_part_features(model) == 0  # nothing left to join
 
 
 def test_univad_is_registered():

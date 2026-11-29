@@ -170,6 +170,31 @@ def _working_directory(path: Path):
         os.chdir(previous)
 
 
+def finish_part_features(model) -> int:
+    """Join every part's reference features, as setup() means to; return how many it joins.
+
+    setup() collects, per part index, the patch features of each reference image
+    that contains the part and then concatenates them, but that loop runs over the
+    part indices of the LAST reference image only. A part found in an earlier
+    reference image and not in the last one stays a Python list of tensors, and
+    forward() fails on it ("'list' object has no attribute 'reshape'") as soon as a
+    test image contains that part. Wherever forward() works as published, every
+    part is already a tensor and nothing changes; an empty part stays [], which
+    forward() skips.
+    """
+    joined = 0
+    dino = model.normal_dino_part_patch_features
+    for index, entry in enumerate(dino):
+        if not (isinstance(entry, list) and entry):
+            continue
+        dino[index] = torch.cat(entry, dim=0)
+        joined += 1
+        for parts in model.normal_clip_part_patch_features:
+            if isinstance(parts[index], list) and parts[index]:
+                parts[index] = torch.cat(parts[index], dim=0)
+    return joined
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -553,6 +578,7 @@ class UniVADAdapter(ModelAdapter):
                 "image_path": paths,
             }
         )
+        finish_part_features(self._model)
         self._gates[category] = self._model.gate.name
         self._prepared = category
 
