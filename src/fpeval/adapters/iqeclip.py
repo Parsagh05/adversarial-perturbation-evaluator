@@ -172,7 +172,11 @@ class _IQECLIPBase(ModelAdapter):
             if result.missing_keys:  # strict=False must still fill every weight
                 raise ValueError(f"IQE-CLIP {name}: {key} lacks {result.missing_keys[:5]}")
         model.query_tokens.data.copy_(state["query_tokens"].to(model.query_tokens.device))
-        self._load_stages(model.clip, state, "prompt")
+        # _load_stages assigns (m.data = ...) rather than copies, so the prompt tensors must
+        # already be on the model's device, as test_*.py has them (torch.load(map_location=device)).
+        device = model.query_tokens.device
+        self._load_stages(model.clip, {k: v.to(device) if torch.is_tensor(v) else v
+                                       for k, v in state.items()}, "prompt")
         self._active = name
 
     # --------------------------------------------------------------- forward

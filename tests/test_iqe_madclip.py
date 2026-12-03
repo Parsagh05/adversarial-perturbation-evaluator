@@ -79,6 +79,32 @@ def test_min_max_is_fitted_on_the_clean_reference():
         _mvfa.min_max(attacked, ["c"] * 4, clean, cats, per_category=True, eps=0.0)
 
 
+def test_iqeclip_prompts_land_on_the_model_device():
+    """IQE-CLIP's _load_stages assigns (m.data = ...), so the cached CPU checkpoint must be
+    moved to the model's device first, as test_*.py loads it there (map_location=device)."""
+    from fpeval.adapters.iqeclip import IQECLIPAdapter
+
+    def load_stages(model, params, exclude_key=None):  # IQE-CLIP utils._load_stages
+        for n, m in model.named_parameters():
+            if exclude_key and exclude_key in n:
+                m.data = params[n].data
+
+    clip = torch.nn.Module()
+    clip.prompt = torch.nn.Parameter(torch.zeros(3, device="meta"))
+    parts = {key: torch.nn.Linear(2, 2) for key in ("trainable_linearlayer", "New_Lan_Embed", "iqm", "query_linear")}
+    model = SimpleNamespace(trainable_layer=parts["trainable_linearlayer"], New_Lan_Embed=parts["New_Lan_Embed"],
+                            iqm=parts["iqm"], query_linear=parts["query_linear"], clip=clip,
+                            query_tokens=torch.nn.Parameter(torch.zeros(4, device="meta")))
+    state = {key: part.state_dict() for key, part in parts.items()}
+    state.update(query_tokens=torch.ones(4), prompt=torch.ones(3))  # cached on the CPU
+    adapter = IQECLIPAdapter.__new__(IQECLIPAdapter)
+    adapter._model, adapter._load_stages, adapter._active = model, load_stages, None
+    adapter._states = {"MVTec": state}
+    adapter._activate("MVTec")
+    assert clip.prompt.device.type == "meta"
+    assert state["prompt"].device.type == "cpu"  # the cache itself stays on the CPU
+
+
 def _shots(directory, k=4):
     directory.mkdir(parents=True, exist_ok=True)
     (directory / _mvfa.SHOTS_FILE).write_text(json.dumps({"k_shot": k, "seed": 42, "shots": {
